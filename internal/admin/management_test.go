@@ -29,7 +29,7 @@ func TestManagementAPI(t *testing.T) {
 	const resource = origin + mcpPath
 	issuer, mint := managementIssuer(t)
 	read := mint("at+jwt", resource, managementRead, time.Now().Add(time.Hour))
-	write := mint("at+jwt", resource, managementRead+" "+managementWrite, time.Now().Add(time.Hour))
+	write := mint("at+jwt", resource, managementRead+" "+managementPolicyWrite, time.Now().Add(time.Hour))
 
 	ctx := t.Context()
 	db, err := store.Open(ctx, t.TempDir(), config.Defaults())
@@ -105,34 +105,19 @@ func TestManagementAPI(t *testing.T) {
 			return contract.Selection{Group: "family"}, contract.Result{Origin: "policy", Rule: "test-rule", RCode: dns.RcodeNameError}
 		},
 	}
-	check := func(handler http.Handler, method, path, token, body string, status int, headers ...string) *httptest.ResponseRecorder {
-		t.Helper()
-		r := httptest.NewRequest(method, origin+path, strings.NewReader(body))
-		r.Header.Set("Authorization", "Bearer "+token)
-		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("Accept", "application/json, text/event-stream")
-		for i := 0; i < len(headers); i += 2 {
-			r.Header.Set(headers[i], headers[i+1])
-		}
-		w := httptest.NewRecorder()
-		handler.ServeHTTP(w, r)
-		if w.Code != status {
-			t.Fatalf("%s %s: HTTP %d, want %d. Body %s", method, path, w.Code, status, w.Body.String())
-		}
-		return w
-	}
-	check(New(manager, history, hooks), "POST", mcpPath, read, "{}", 404)
+	managementRequest(t, New(manager, history, hooks), "POST", mcpPath, read, "{}", 404)
 	hooks.ManagementAPI = true
-	check(New(nil, history, hooks), "POST", mcpPath, read, "{}", 404)
+	managementRequest(t, New(nil, history, hooks), "POST", mcpPath, read, "{}", 404)
 	handler := New(manager, history, hooks)
 	api := func(method, path, token, body string, status int, headers ...string) *httptest.ResponseRecorder {
 		t.Helper()
-		return check(handler, method, path, token, body, status, headers...)
+		return managementRequest(t, handler, method, path, token, body, status, headers...)
 	}
 	metadata := api("GET", resourceMetadata+mcpPath, "", "", 200)
 	if !strings.Contains(metadata.Body.String(), resource) || !strings.Contains(metadata.Body.String(), issuer) {
 		t.Fatalf("incorrect resource metadata: %s", metadata.Body)
 	}
+	requireJSON(t, metadata, `"marco:dns:write"`)
 	initial := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`
 	w := api("POST", mcpPath, "", initial, 401)
 	if !strings.Contains(w.Header().Get("WWW-Authenticate"), origin+resourceMetadata+mcpPath) {
@@ -146,7 +131,7 @@ func TestManagementAPI(t *testing.T) {
 	} {
 		api("GET", managementPrefix+"/dashboard", token, "", 401)
 	}
-	api("GET", managementPrefix+"/dashboard", mint("at+jwt", resource, managementWrite, time.Now().Add(time.Hour)), "", 403)
+	api("GET", managementPrefix+"/dashboard", mint("at+jwt", resource, managementPolicyWrite, time.Now().Add(time.Hour)), "", 403)
 	api("POST", mcpPath, read, initial, 403, "Origin", "https://elsewhere.test")
 	api("POST", mcpPath, read, initial, 200, "Origin", origin)
 	api("GET", mcpPath, read, "", 405)
@@ -166,7 +151,7 @@ func TestManagementAPI(t *testing.T) {
 	requireJSON(t, w, `"resultType":"complete"`)
 	requireJSON(t, w, `"structuredContent":{"revision":`+jsonText(rev))
 	w = api("POST", mcpPath, read, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, 200)
-	for _, name := range []string{"get_dashboard", "search_query_log", "test_policy", "get_policies", "update_policies", "list_clients"} {
+	for _, name := range []string{"get_dashboard", "search_query_log", "test_policy", "get_policies", "update_policies", "list_clients", "list_dns_records", "update_dns_records"} {
 		requireJSON(t, w, `"name":"`+name+`"`)
 	}
 
@@ -202,7 +187,7 @@ func TestManagementAPI(t *testing.T) {
 	api("PATCH", managementPrefix+"/policies", read, update, 403)
 	call := `{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"update_policies","arguments":` + update + `}}`
 	w = api("POST", mcpPath, read, call, 403)
-	if !strings.Contains(w.Header().Get("WWW-Authenticate"), managementWrite) {
+	if !strings.Contains(w.Header().Get("WWW-Authenticate"), managementPolicyWrite) {
 		t.Fatal("write scope missing from challenge")
 	}
 	w = api("POST", mcpPath, write, call, 200)
@@ -224,8 +209,8 @@ func TestManagementAPI(t *testing.T) {
 	hooks.ManagementMaxPageSize = 1000
 	handler = New(manager, history, hooks)
 	w = api("POST", mcpPath, read, `{"jsonrpc":"2.0","id":10,"method":"tools/list"}`, 200)
-	if n := strings.Count(w.Body.String(), `"maximum":1000,"default":50`); n != 2 {
-		t.Fatalf("expected the configured maximum in both MCP list schemas, found %d", n)
+	if n := strings.Count(w.Body.String(), `"maximum":1000,"default":50`); n != 3 {
+		t.Fatalf("expected the configured maximum in all three MCP list schemas, found %d", n)
 	}
 	w = api("GET", managementPrefix+"/query-log?type=TXT&limit=1000", read, "", 200)
 	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Entries) != 1000 || page.Next == 0 {
@@ -255,6 +240,23 @@ func TestManagementAPI(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Entries) != 2 || page.Next == 0 {
 		t.Fatalf("expected omitted limit to respect the cap, got %d queries with cursor %d (%v)", len(page.Entries), page.Next, err)
 	}
+}
+
+func managementRequest(t *testing.T, handler http.Handler, method, path, token, body string, status int, headers ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest(method, "https://marco.test"+path, strings.NewReader(body))
+	r.Header.Set("Authorization", "Bearer "+token)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	for i := 0; i < len(headers); i += 2 {
+		r.Header.Set(headers[i], headers[i+1])
+	}
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	if w.Code != status {
+		t.Fatalf("%s %s: HTTP %d, want %d. Body %s", method, path, w.Code, status, w.Body.String())
+	}
+	return w
 }
 
 func requireJSON(t *testing.T, w *httptest.ResponseRecorder, fragment string) {

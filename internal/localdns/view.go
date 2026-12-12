@@ -230,7 +230,7 @@ func (v *View) validateAliases() error {
 				break
 			}
 			if path[next] {
-				return fmt.Errorf("local CNAME cycle includes %s", next)
+				return recordError("Local CNAME cycle includes %s", next)
 			}
 			entry := v.owners[next]
 			// A non-alias owner is a valid terminal even when a later DNS query

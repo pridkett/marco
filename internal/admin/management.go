@@ -21,12 +21,13 @@ import (
 )
 
 const (
-	managementPrefix = "/api/v1"
-	mcpPath          = managementPrefix + "/mcp"
-	resourceMetadata = "/.well-known/oauth-protected-resource"
-	managementRead   = "marco:read"
-	managementWrite  = "marco:policies:write"
-	managementLimit  = 1 << 20
+	managementPrefix      = "/api/v1"
+	mcpPath               = managementPrefix + "/mcp"
+	resourceMetadata      = "/.well-known/oauth-protected-resource"
+	managementRead        = "marco:read"
+	managementPolicyWrite = "marco:policies:write"
+	managementDNSWrite    = "marco:dns:write"
+	managementLimit       = 1 << 20
 )
 
 const managementPageDefault = 50
@@ -47,16 +48,16 @@ func unavailable(message string) *managementError {
 type operation struct {
 	method, path string
 	tool         mcpTool
-	write        bool
+	writeScope   string
 	queryNumbers []string
 	invoke       func(context.Context, auth.AccessToken, json.RawMessage) (any, *managementError)
 }
 
 func managementOperation[I, O any](method, path, name, description string, schema json.RawMessage, queryNumbers []string,
-	write bool, handler func(context.Context, auth.AccessToken, I) (O, *managementError)) operation {
+	writeScope string, handler func(context.Context, auth.AccessToken, I) (O, *managementError)) operation {
 	return operation{
-		method: method, path: managementPrefix + path, write: write, queryNumbers: queryNumbers,
-		tool: mcpTool{Name: name, Description: description, InputSchema: schema, Annotations: toolAnnotations{ReadOnly: !write}},
+		method: method, path: managementPrefix + path, writeScope: writeScope, queryNumbers: queryNumbers,
+		tool: mcpTool{Name: name, Description: description, InputSchema: schema, Annotations: toolAnnotations{ReadOnly: writeScope == ""}},
 		invoke: func(ctx context.Context, actor auth.AccessToken, raw json.RawMessage) (any, *managementError) {
 			var in I
 			raw = bytes.TrimSpace(raw)
@@ -80,22 +81,28 @@ func (s *server) managementOperations() []operation {
 			"Get DNS counts, activity buckets, cache hit rate, blocking status, and top clients and domains. Defaults to 24h. "+
 				"Rankings are cached for a minute. rankings.asOf gives their time and rankings.updating means newer ones are being calculated. "+
 				"When rankingsPending is true, the first rankings are still being calculated, so ask again in a few seconds.",
-			objectSchema(dashboardSchema), nil, false, s.managementDashboard),
+			objectSchema(dashboardSchema), nil, "", s.managementDashboard),
 		managementOperation(http.MethodGet, "/query-log", "search_query_log",
 			"Search retained DNS history, newest first. Pass next as before to fetch an older page with the same filters.",
-			pagedSchema(historyProperties, defaultPage, maxPage), []string{"before", "limit"}, false, s.managementHistory),
+			pagedSchema(historyProperties, defaultPage, maxPage), []string{"before", "limit"}, "", s.managementHistory),
 		managementOperation(http.MethodPost, "/policies/test", "test_policy",
 			"Preview a DNS query for a client IP using a domain or HTTP(S) URL. Explains the selected policy and result without contacting an upstream.",
-			objectSchema(previewSchema), nil, false, s.managementPreview),
+			objectSchema(previewSchema), nil, "", s.managementPreview),
 		managementOperation(http.MethodGet, "/policies", "get_policies",
 			"Get current policy settings, valid reference IDs, and the revision needed for a policy edit.",
-			objectSchema(""), nil, false, s.managementPolicies),
+			objectSchema(""), nil, "", s.managementPolicies),
 		managementOperation(http.MethodPatch, "/policies", "update_policies",
 			"Update the configured DNS policies at the supplied revision. Fetch get_policies first. Default and assignments replace those sections. Groups and services merge by key, with null deleting an entry. Requires marco:policies:write.",
-			objectSchema(policyPatchSchema), nil, true, s.managementPatchPolicy),
+			objectSchema(policyPatchSchema), nil, managementPolicyWrite, s.managementPatchPolicy),
+		managementOperation(http.MethodGet, "/dns/records", "list_dns_records",
+			"List manual local DNS records and the current revision. Excludes names published from UniFi. Pass next as after with the same filters to continue.",
+			pagedSchema(dnsRecordsProperties, defaultPage, maxPage), []string{"limit", "after"}, "", s.managementDNSRecords),
+		managementOperation(http.MethodPatch, "/dns/records", "update_dns_records",
+			"Edit manual DNS records atomically at the revision from list_dns_records. Supply at least one change. Deletes run before upserts. Returns the applied revision and records at affected names. Requires marco:dns:write.",
+			objectSchema(dnsRecordsPatchSchema), nil, managementDNSWrite, s.managementPatchDNSRecords),
 		managementOperation(http.MethodGet, "/devices", "list_clients",
 			"Find UniFi, manual, and legacy clients. Get addresses, presence, assigned policies, DNS publication and last site poll. Pass next as after to continue.",
-			pagedSchema(devicesProperties, defaultPage, maxPage), []string{"limit"}, false, s.managementDevices),
+			pagedSchema(devicesProperties, defaultPage, maxPage), []string{"limit"}, "", s.managementDevices),
 	}
 }
 
@@ -127,7 +134,7 @@ func (s *server) registerManagement(mux *http.ServeMux) {
 				"resource":                 resource,
 				"resource_name":            "Marco management",
 				"authorization_servers":    []string{s.auth.OIDCIssuer()},
-				"scopes_supported":         []string{managementRead, managementWrite},
+				"scopes_supported":         []string{managementRead, managementPolicyWrite, managementDNSWrite},
 				"bearer_methods_supported": []string{"header"},
 			})
 		}))
@@ -138,7 +145,7 @@ func (s *server) registerManagement(mux *http.ServeMux) {
 	}))
 	for _, op := range operations {
 		mux.HandleFunc(op.method+" "+op.path, s.managementProtected(resource, func(w http.ResponseWriter, r *http.Request, actor auth.AccessToken) {
-			if !requireManagementWrite(w, actor, s.auth.PublicOrigin()+metadataPath, op) {
+			if !requireManagementScopes(w, actor, s.auth.PublicOrigin()+metadataPath, op.writeScope) {
 				return
 			}
 			raw, err := restArguments(w, r, op)
@@ -184,20 +191,20 @@ func (s *server) managementProtected(resource string, next func(http.ResponseWri
 			writeManagementJSON(w, failure.Status, failure)
 			return
 		}
-		if !slices.Contains(actor.Scopes, managementRead) {
-			bearerChallenge(w, http.StatusForbidden, "insufficient_scope", metadata, managementRead)
-			return
-		}
 		next(w, r, actor)
 	})
 }
 
-func requireManagementWrite(w http.ResponseWriter, actor auth.AccessToken, metadata string, op operation) bool {
-	if op.write && !slices.Contains(actor.Scopes, managementWrite) {
-		bearerChallenge(w, http.StatusForbidden, "insufficient_scope", metadata, managementRead+" "+managementWrite)
-		return false
+func requireManagementScopes(w http.ResponseWriter, actor auth.AccessToken, metadata, writeScope string) bool {
+	if slices.Contains(actor.Scopes, managementRead) && (writeScope == "" || slices.Contains(actor.Scopes, writeScope)) {
+		return true
 	}
-	return true
+	required := managementRead
+	if writeScope != "" {
+		required += " " + writeScope
+	}
+	bearerChallenge(w, http.StatusForbidden, "insufficient_scope", metadata, required)
+	return false
 }
 
 func bearerChallenge(w http.ResponseWriter, status int, code, metadata, scopes string) {

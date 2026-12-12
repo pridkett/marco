@@ -28,7 +28,13 @@ You can keep the local password account for recovery during provider outages. Fo
 
 Set `"managementAPI": true` in the `admin` object and restart Marco. The management endpoints require the admin HTTPS listener and a configured OIDC issuer. Use the exact HTTPS URL ending in `/api/v1/mcp` as both the Streamable HTTP server URL and the OAuth resource. For example, use `https://marco.example.net/api/v1/mcp` when `admin.publicURL` is `https://marco.example.net`. Forward `/api/v1/*` and `/.well-known/oauth-protected-resource/api/v1/mcp` through the HTTPS reverse proxy, preserving the `Authorization` and MCP headers. Clients discover the configured issuer from Marco's protected resource metadata.
 
-At the issuer, register the resource as an API and create the permissions `marco:read` and `marco:policies:write`. Grant `marco:read` to connector clients and users who should have access to network analytics and inventory. Grant both permissions when the connector should edit policies. For an interactive connector, use its registered callback URL and authorization code flow with PKCE. With Pocket ID, use a preregistered client or a Client ID Metadata Document with the corresponding API grants. [Pocket ID APIs and permissions](https://pocket-id.org/docs/guides/apis)
+Register the resource as an API at the issuer. In Pocket ID, create the following permissions on Marco's API and grant them to the appropriate clients and users.
+
+- Every client needs `marco:read`. It grants access to analytics, inventory, policy settings, and manual DNS records.
+- To edit policies, also grant `marco:policies:write`.
+- To edit manual DNS records, also grant `marco:dns:write`. For an existing Pocket ID setup, create this permission on Marco's API, grant it to the client, and request a fresh access token with both `marco:read` and `marco:dns:write`. The two write permissions are independent.
+
+For an interactive connector, use its registered callback URL and authorization code flow with PKCE. With Pocket ID, use a preregistered client or a Client ID Metadata Document with the corresponding API grants. [Pocket ID APIs and permissions](https://pocket-id.org/docs/guides/apis)
 
 The issuer must return a signed JWT access token with type `at+jwt`, the exact resource URL in its `aud` claim, and the granted permissions in `scope`. The API checks those permissions independently of the console's OIDC group. REST uses the same resource and sends `Authorization: Bearer <access-token>`. Requests without valid credentials receive HTTP 401 with a discovery challenge. Insufficient permissions return HTTP 403 with the scopes required by the operation. MCP supports Streamable HTTP with JSON responses, using `server/discover` in `2026-07-28` or the `initialize` handshake for `2025-11-25`, `2025-06-18`, and `2025-03-26` clients. [MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
 
@@ -38,10 +44,12 @@ The issuer must return a signed JWT access token with type `at+jwt`, the exact r
 | `search_query_log` | `GET /api/v1/query-log` | Filter by `client` (comma-separated IPs or anonymized IDs), `question` (substring), `type` (for example `AAAA`), `outcome` (for example `blocked`, `upstream blocked`, `allowed`, or `NXDOMAIN`), `after` (inclusive), or `until` (exclusive). Times use RFC 3339. Pass `next` as `before` with the same filters to read older entries. |
 | `test_policy` | `POST /api/v1/policies/test` | Send `client` IP, `question` as a DNS name or an HTTP(S) URL, and optional `type` (default `A`). Returns the selected policy and predicted result. An external-eligible result means a live DNS request would proceed to an upstream. |
 | `get_policies` | `GET /api/v1/policies` | Returns current settings, their revision, and valid pool, subscription, and built-in service IDs. |
-| `update_policies` | `PATCH /api/v1/policies` | Takes the current `revision` and any of `default`, `groups`, `assignments`, or `services`. Requires both permissions. |
+| `update_policies` | `PATCH /api/v1/policies` | Takes the current `revision` and any of `default`, `groups`, `assignments`, or `services`. Requires `marco:read` and `marco:policies:write`. |
+| `list_dns_records` | `GET /api/v1/dns/records` | Returns the current `revision` and manual `records`, excluding names published from UniFi. Filter by `name` substring and exact `type`, both case-insensitive. Pass `next` as `after` with the same filters to continue. |
+| `update_dns_records` | `PATCH /api/v1/dns/records` | Takes the current `revision` and at least one change in `upsert` or `delete`. Returns the applied `revision` and all remaining manual `records` at the affected names. Requires `marco:read` and `marco:dns:write`. |
 | `list_clients` | `GET /api/v1/devices` | Filter by exact `id`, `controller`, `site`, or `presence` (`connected`, `absent`, `manual`, or `legacy`), or use a `search` substring. Returns observed addresses, configured group and policy, publication status, and site poll timestamps. Pass `next` as `after` to continue. |
 
-The query log and client inventory return 50 entries when `limit` is omitted, up to a default maximum of 200 per request. Set `admin.managementMaxPageSize` to a value from 1 to 5000 and restart Marco to change the maximum for both MCP and REST. For 1,000 records at a time, set `"managementMaxPageSize": 1000` in the `admin` object and pass `"limit": 1000` in MCP or `?limit=1000` in REST. If the configured maximum is below 50, an omitted `limit` uses that lower value.
+The query log, client inventory, and manual DNS record list return 50 entries when `limit` is omitted, up to a default maximum of 200 per request. Set `admin.managementMaxPageSize` to a value from 1 to 5000 and restart Marco to change the maximum for both MCP and REST. For 1,000 records at a time, set `"managementMaxPageSize": 1000` in the `admin` object and pass `"limit": 1000` in MCP or `?limit=1000` in REST. If the configured maximum is below 50, an omitted `limit` uses that lower value.
 
 Query history and rankings use retained rows and respect history anonymization. Dashboard counts also include queries whose history entries were dropped. Inventory can contain IP and MAC addresses and is governed by the API's read permission.
 
@@ -54,7 +62,39 @@ Send JSON bodies with `Content-Type: application/json`. Policy edits replace the
 }
 ```
 
-The response gives the applied revision. REST returns HTTP 409 on a stale revision and 422 when the candidate fails validation. MCP reports those failures in the tool result. Fetch the current settings before retrying a conflict. Marco saves policy changes and their audit record together with the issuer and subject from the token.
+The response gives the applied revision. REST returns HTTP 409 on a stale revision and 422 when the candidate fails validation. MCP reports those failures in the tool result. Fetch the current settings before retrying a conflict. Marco saves policy and DNS changes together with an audit record identifying the token's issuer and subject.
+
+#### Edit manual DNS records
+
+Call `list_dns_records` first and use its `revision` in `update_dns_records`. For example, if the revision is 42, these MCP arguments add an alias. The REST PATCH body is identical.
+
+```json
+{
+  "revision": 42,
+  "upsert": [
+    {"name": "app.example.test.", "type": "CNAME", "value": "services.example.test."}
+  ]
+}
+```
+
+Each request applies all deletes and then all upserts in one revision. It accepts up to 1,000 entries per array within the 1 MiB request limit. A failed change leaves everything untouched. Repeating an equivalent upsert at the current revision succeeds without advancing it. If the revision is stale, reload the records before retrying. Names and CNAME or PTR targets ignore case and a final dot.
+
+- A CNAME upsert replaces the target at that name. A CNAME cannot share its name with another record type.
+- A, AAAA, and PTR upserts match by name, type, and value. A new value adds a record. Multiple PTR values require `multiplePTRs` to be enabled.
+- Each upsert supplies the record's settings. Omitting `ttl` or setting it to zero uses the static TTL. All values of a name and type must have the same effective TTL. Only a CNAME can set `public` to true to allow public target resolution. The default is false.
+- A delete needs `name` and `type`. Include `value` to remove one value, or omit it to remove the entire set at that name and type. A missing match fails the request.
+
+To change one address while keeping other values, send both changes together with the latest revision.
+
+```json
+{
+  "revision": 43,
+  "delete": [{"name": "services.example.test.", "type": "A", "value": "192.0.2.10"}],
+  "upsert": [{"name": "services.example.test.", "type": "A", "value": "192.0.2.11"}]
+}
+```
+
+The API accepts targeted edits only. Zones, suppressions, reverse prefixes, and default TTLs stay unchanged. Marco serves the new records immediately after a successful update.
 
 ### Wildcard HTTPS certificate
 

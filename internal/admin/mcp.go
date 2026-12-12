@@ -96,6 +96,21 @@ func serveMCP(w http.ResponseWriter, r *http.Request, ops []operation, actor aut
 		return
 	}
 
+	// Resolve the tool before checking scopes so the challenge includes every
+	// required permission, even if the token lacks read access.
+	var op operation
+	if req.Method == "tools/call" {
+		for _, candidate := range ops {
+			if candidate.tool.Name == params.Name {
+				op = candidate
+				break
+			}
+		}
+	}
+	if !requireManagementScopes(w, actor, metadata, op.writeScope) {
+		return
+	}
+
 	header := r.Header.Get(mcpVersionHeader)
 	if version := params.Meta.Version; version != "" && !slices.Contains(mcpVersions, version) ||
 		header != "" && !slices.Contains(mcpVersions, header) {
@@ -156,13 +171,8 @@ func serveMCP(w http.ResponseWriter, r *http.Request, ops []operation, actor aut
 		}
 		result["tools"] = tools
 	case "tools/call":
-		i := slices.IndexFunc(ops, func(op operation) bool { return op.tool.Name == params.Name })
-		if i < 0 {
+		if op.invoke == nil {
 			fail(http.StatusOK, -32602, "Unknown tool.", nil)
-			return
-		}
-		op := ops[i]
-		if !requireManagementWrite(w, actor, metadata, op) {
 			return
 		}
 		output, problem := op.invoke(r.Context(), actor, params.Arguments)

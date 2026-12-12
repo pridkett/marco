@@ -73,3 +73,23 @@ const policyPatchSchema = `"required":["revision"],"properties":{
 		"rules":{"type":"array","items":{"type":"string"}}
 	}}
 }`
+
+const dnsRecordsProperties = `
+	"name":{"type":"string","description":"Case-insensitive substring of the record name."},
+	"type":{"type":"string","description":"Exact record type (A, AAAA, CNAME or PTR)."},
+	"after":{"type":"integer","minimum":0,"description":"Use the next cursor from a previous response."}`
+
+const dnsRecordsPatchSchema = `"required":["revision"],
+"properties":{
+	"revision":{"type":"integer","minimum":1,"description":"Current revision returned by list_dns_records."},
+	"upsert":{"type":"array","maxItems":1000,"description":"Replace a CNAME by name. For A, AAAA and PTR, add or update a value. To change an address, delete the old value in this call.",
+		"items":{"type":"object","additionalProperties":false,"required":["name","type","value"],"properties":{
+			"name":{"type":"string"},"type":{"type":"string","enum":["A","AAAA","CNAME","PTR"]},"value":{"type":"string"},
+			"ttl":{"type":"integer","minimum":0,"maximum":4294967295,"default":0,"description":"Seconds. Zero uses the static TTL."},
+			"public":{"type":"boolean","default":false,"description":"Allow public target resolution for a CNAME."}
+		}}},
+	"delete":{"type":"array","maxItems":1000,"description":"Remove the given value or omit value to remove every record of that name and type.",
+		"items":{"type":"object","additionalProperties":false,"required":["name","type"],"properties":{
+			"name":{"type":"string"},"type":{"type":"string","enum":["A","AAAA","CNAME","PTR"]},"value":{"type":"string","minLength":1}
+		}}}
+}`
