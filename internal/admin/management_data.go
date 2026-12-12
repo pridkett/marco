@@ -243,9 +243,7 @@ func (s *server) managementPatchPolicy(ctx context.Context, actor auth.AccessTok
 	if s.hooks.Update == nil {
 		return revisionData{}, unavailable("Policy settings are read-only.")
 	}
-	const operation = "api-edit-policies"
-	ctx, audit := store.WithChangeAudit(ctx, actor.Account, operation)
-	rev, err := s.hooks.Update(ctx, patch.Revision, func(state *config.State) error {
+	rev, err := s.managementUpdate(ctx, actor, "api-edit-policies", patch.Revision, func(state *config.State) error {
 		cfg := policyConfig(state.Desired)
 		if patch.Default != nil {
 			cfg.Default = *patch.Default
@@ -258,17 +256,6 @@ func (s *server) managementPatchPolicy(ctx context.Context, actor auth.AccessTok
 		cfg.apply(&state.Desired)
 		return nil
 	})
-	result := outcome(err)
-	if errors.Is(err, store.ErrStale) {
-		result = "stale"
-	}
-	if !audit.Saved() {
-		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		if auditErr := s.auth.Audit(auditCtx, actor.Account, operation, result, rev); auditErr != nil {
-			slog.Warn("could not write management audit record", "operation", operation, "revision", rev)
-		}
-	}
 	var invalid *runtime.CompileError
 	switch {
 	case err == nil:
@@ -282,6 +269,25 @@ func (s *server) managementPatchPolicy(ctx context.Context, actor auth.AccessTok
 		slog.Warn("management policy update failed", "revision", rev, "error", err)
 		return revisionData{}, unavailable("The policy update could not be saved. Try again.")
 	}
+}
+
+// managementUpdate audits committed edits in the same transaction as the
+// revision. Failed attempts and no-ops have no commit, so audit them separately.
+func (s *server) managementUpdate(ctx context.Context, actor auth.AccessToken, operation string, revision uint64, change func(*config.State) error) (uint64, error) {
+	ctx, audit := store.WithChangeAudit(ctx, actor.Account, operation)
+	rev, err := s.hooks.Update(ctx, revision, change)
+	result := outcome(err)
+	if errors.Is(err, store.ErrStale) {
+		result = "stale"
+	}
+	if !audit.Saved() {
+		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		if auditErr := s.auth.Audit(auditCtx, actor.Account, operation, result, rev); auditErr != nil {
+			slog.Warn("could not write management audit record", "operation", operation, "revision", rev)
+		}
+	}
+	return rev, err
 }
 
 func applyPolicyEntries[T any](current map[string]T, changes map[string]*T) map[string]T {
