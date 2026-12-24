@@ -18,20 +18,34 @@ type exclusions struct {
 	pairs     map[string]map[netip.Addr]bool
 }
 
+// NormalizeSuppression validates a publication suppression and canonicalizes its
+// identity, which is the exact combination of name and address.
+func NormalizeSuppression(rule config.Suppression) (config.Suppression, error) {
+	if rule.Name != "" {
+		name, err := config.Name(rule.Name)
+		if err != nil {
+			return rule, recordError("Invalid suppression name %.80q.", rule.Name)
+		}
+		rule.Name = name
+	}
+	rule.Address = rule.Address.Unmap()
+	if rule.Address.Zone() != "" {
+		return rule, recordError("Suppression address %s cannot have a zone.", rule.Address)
+	}
+	if rule.Name == "" && !rule.Address.IsValid() {
+		return rule, recordError("A suppression needs a name, an address or both.")
+	}
+	return rule, nil
+}
+
 func parseExclusions(rules []config.Suppression) (exclusions, error) {
 	out := exclusions{make(map[string]bool), make(map[netip.Addr]bool), make(map[string]map[netip.Addr]bool)}
 	for i, rule := range rules {
-		var name string
-		var err error
-		if rule.Name != "" {
-			if name, err = config.Name(rule.Name); err != nil {
-				return exclusions{}, fmt.Errorf("suppressions[%d]: %w", i, err)
-			}
+		rule, err := NormalizeSuppression(rule)
+		if err != nil {
+			return exclusions{}, fmt.Errorf("suppressions[%d]: %w", i, err)
 		}
-		ip := rule.Address.Unmap()
-		if ip.Zone() != "" || (name == "" && !ip.IsValid()) {
-			return exclusions{}, fmt.Errorf("invalid suppression at index %d", i)
-		}
+		name, ip := rule.Name, rule.Address
 		switch {
 		case name == "":
 			out.addresses[ip] = true

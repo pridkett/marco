@@ -27,7 +27,8 @@ and `/readyz` reports overall DNS listener readiness.
 
 An OIDC-enabled deployment can opt into the management endpoints on the same
 listener. `GET /api/v1/dns/records` lists manual records with `marco:read`.
-`PATCH /api/v1/dns/records` also requires `marco:dns:write`. See the
+`GET /api/v1/dns/suppressions` lists publication suppressions the same way.
+`PATCH` on either route also requires `marco:dns:write`. See the
 [management MCP and REST routes](../../docs/operations.md#management-mcp-and-rest-api)
 for the corresponding tools and permission setup.
 

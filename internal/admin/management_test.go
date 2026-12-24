@@ -151,7 +151,8 @@ func TestManagementAPI(t *testing.T) {
 	requireJSON(t, w, `"resultType":"complete"`)
 	requireJSON(t, w, `"structuredContent":{"revision":`+jsonText(rev))
 	w = api("POST", mcpPath, read, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, 200)
-	for _, name := range []string{"get_dashboard", "search_query_log", "test_policy", "get_policies", "update_policies", "list_clients", "list_dns_records", "update_dns_records"} {
+	for _, name := range []string{"get_dashboard", "search_query_log", "test_policy", "get_policies", "update_policies", "list_clients", "list_dns_records", "update_dns_records",
+		"list_dns_suppressions", "update_dns_suppressions"} {
 		requireJSON(t, w, `"name":"`+name+`"`)
 	}
 
@@ -209,8 +210,8 @@ func TestManagementAPI(t *testing.T) {
 	hooks.ManagementMaxPageSize = 1000
 	handler = New(manager, history, hooks)
 	w = api("POST", mcpPath, read, `{"jsonrpc":"2.0","id":10,"method":"tools/list"}`, 200)
-	if n := strings.Count(w.Body.String(), `"maximum":1000,"default":50`); n != 3 {
-		t.Fatalf("expected the configured maximum in all three MCP list schemas, found %d", n)
+	if n := strings.Count(w.Body.String(), `"maximum":1000,"default":50`); n != 4 {
+		t.Fatalf("expected the configured maximum in all four MCP list schemas, found %d", n)
 	}
 	w = api("GET", managementPrefix+"/query-log?type=TXT&limit=1000", read, "", 200)
 	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Entries) != 1000 || page.Next == 0 {

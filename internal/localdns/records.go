@@ -23,7 +23,8 @@ func addressRR(name string, ip netip.Addr, ttl uint32) dns.RR {
 	return &dns.AAAA{Hdr: rrHeader(name, dns.TypeAAAA, ttl), AAAA: net.IP(a[:])}
 }
 
-// RecordError describes a record problem safe to report to management clients.
+// RecordError describes a record or suppression problem safe to report to
+// management clients.
 type RecordError struct{ Message string }
 
 func (e *RecordError) Error() string { return e.Message }

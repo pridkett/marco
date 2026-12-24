@@ -93,3 +93,20 @@ const dnsRecordsPatchSchema = `"required":["revision"],
 			"name":{"type":"string"},"type":{"type":"string","enum":["A","AAAA","CNAME","PTR"]},"value":{"type":"string","minLength":1}
 		}}}
 }`
+
+const dnsSuppressionsProperties = `
+	"after":{"type":"integer","minimum":0,"description":"Use the next cursor from a previous response."}`
+
+const dnsSuppressionSchema = `{"type":"object","additionalProperties":false,"minProperties":1,"properties":{
+			"name":{"type":"string","description":"A single label such as printer matches the client's name in any zone. A full name matches only that name."},
+			"address":{"type":"string","description":"IPv4 or IPv6 address."}
+		}}`
+
+const dnsSuppressionsPatchSchema = `"required":["revision"],
+"properties":{
+	"revision":{"type":"integer","minimum":1,"description":"Current revision returned by list_dns_suppressions."},
+	"add":{"type":"array","maxItems":1000,"description":"Rules to add. Give a name, an address, or both to match only that pair. An existing rule is left as it is.",
+		"items":` + dnsSuppressionSchema + `},
+	"delete":{"type":"array","maxItems":1000,"description":"Rules to remove, with the same name and address as listed.",
+		"items":` + dnsSuppressionSchema + `}
+}`
