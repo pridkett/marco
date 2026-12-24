@@ -30,9 +30,9 @@ Set `"managementAPI": true` in the `admin` object and restart Marco. The managem
 
 Register the resource as an API at the issuer. In Pocket ID, create the following permissions on Marco's API and grant them to the appropriate clients and users.
 
-- Every client needs `marco:read`. It grants access to analytics, inventory, policy settings, and manual DNS records.
+- Every client needs `marco:read`. It grants access to analytics, inventory, policy settings, manual DNS records, and publication suppressions.
 - To edit policies, also grant `marco:policies:write`.
-- To edit manual DNS records, also grant `marco:dns:write`. For an existing Pocket ID setup, create this permission on Marco's API, grant it to the client, and request a fresh access token with both `marco:read` and `marco:dns:write`. The two write permissions are independent.
+- To edit manual DNS records or publication suppressions, also grant `marco:dns:write`. For an existing Pocket ID setup, create this permission on Marco's API, grant it to the client, and request a fresh access token with both `marco:read` and `marco:dns:write`. The two write permissions are independent.
 
 For an interactive connector, use its registered callback URL and authorization code flow with PKCE. With Pocket ID, use a preregistered client or a Client ID Metadata Document with the corresponding API grants. [Pocket ID APIs and permissions](https://pocket-id.org/docs/guides/apis)
 
@@ -47,9 +47,11 @@ The issuer must return a signed JWT access token with type `at+jwt`, the exact r
 | `update_policies` | `PATCH /api/v1/policies` | Takes the current `revision` and any of `default`, `groups`, `assignments`, or `services`. Requires `marco:read` and `marco:policies:write`. |
 | `list_dns_records` | `GET /api/v1/dns/records` | Returns the current `revision` and manual `records`, excluding names published from UniFi. Filter by `name` substring and exact `type`, both case-insensitive. Pass `next` as `after` with the same filters to continue. |
 | `update_dns_records` | `PATCH /api/v1/dns/records` | Takes the current `revision` and at least one change in `upsert` or `delete`. Returns the applied `revision` and all remaining manual `records` at the affected names. Requires `marco:read` and `marco:dns:write`. |
+| `list_dns_suppressions` | `GET /api/v1/dns/suppressions` | Returns the current `revision` and the `suppressions` that keep UniFi names out of DNS. Pass `next` as `after` to continue. |
+| `update_dns_suppressions` | `PATCH /api/v1/dns/suppressions` | Takes the current `revision` and at least one change in `add` or `delete`. Returns the applied `revision`. Requires `marco:read` and `marco:dns:write`. |
 | `list_clients` | `GET /api/v1/devices` | Filter by exact `id`, `controller`, `site`, or `presence` (`connected`, `absent`, `manual`, or `legacy`), or use a `search` substring. Returns observed addresses, configured group and policy, publication status, and site poll timestamps. Pass `next` as `after` to continue. |
 
-The query log, client inventory, and manual DNS record list return 50 entries when `limit` is omitted, up to a default maximum of 200 per request. Set `admin.managementMaxPageSize` to a value from 1 to 5000 and restart Marco to change the maximum for both MCP and REST. For 1,000 records at a time, set `"managementMaxPageSize": 1000` in the `admin` object and pass `"limit": 1000` in MCP or `?limit=1000` in REST. If the configured maximum is below 50, an omitted `limit` uses that lower value.
+The query log, client inventory, manual DNS record list, and suppression list return 50 entries when `limit` is omitted, up to a default maximum of 200 per request. Set `admin.managementMaxPageSize` to a value from 1 to 5000 and restart Marco to change the maximum for both MCP and REST. For 1,000 records at a time, set `"managementMaxPageSize": 1000` in the `admin` object and pass `"limit": 1000` in MCP or `?limit=1000` in REST. If the configured maximum is below 50, an omitted `limit` uses that lower value.
 
 Query history and rankings use retained rows and respect history anonymization. Dashboard counts also include queries whose history entries were dropped. Inventory can contain IP and MAC addresses and is governed by the API's read permission.
 
@@ -95,6 +97,23 @@ To change one address while keeping other values, send both changes together wit
 ```
 
 The API accepts targeted edits only. Zones, suppressions, reverse prefixes, and default TTLs stay unchanged. Marco serves the new records immediately after a successful update.
+
+#### Edit publication suppressions
+
+A suppression keeps a name or address learned from UniFi out of DNS. Manual records at the same name still answer. Call `list_dns_suppressions` first and use its `revision` in `update_dns_suppressions`. The REST PATCH body is identical.
+
+```json
+{
+  "revision": 44,
+  "add": [{"name": "camera", "address": "192.0.2.20"}],
+  "delete": [{"name": "old-printer"}]
+}
+```
+
+- Give a `name`, an `address`, or both. With both, only that name at that address is hidden.
+- A single label such as `camera` matches the client's name in every zone. A full name such as `camera.example.test` matches only that name.
+- A delete must give the same name and address as the rule. A missing match fails the request.
+- Adding an existing rule succeeds without a new revision. Up to 1,000 entries fit in each array, and a failed change leaves everything untouched.
 
 ### Wildcard HTTPS certificate
 

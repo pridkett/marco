@@ -94,7 +94,7 @@ func (s *server) managementPatchDNSRecords(ctx context.Context, actor auth.Acces
 		return dnsRecordsData{}, unavailable("DNS records are read-only.")
 	}
 	var result dnsRecordsData
-	rev, err := s.managementUpdate(ctx, actor, "api-edit-dns-records", patch.Revision, func(state *config.State) error {
+	rev, problem := s.managementUpdateDNS(ctx, actor, "api-edit-dns-records", "DNS records", patch.Revision, func(state *config.State) error {
 		records, affected, err := patch.apply(state.Desired.Records)
 		if err != nil {
 			return err
@@ -103,22 +103,33 @@ func (s *server) managementPatchDNSRecords(ctx context.Context, actor auth.Acces
 		result.Records = affected
 		return nil
 	})
+	if problem != nil {
+		return dnsRecordsData{}, problem
+	}
+	result.Revision = rev
+	return result, nil
+}
+
+// managementUpdateDNS applies a local DNS edit and reports failures in terms of
+// the settings being edited.
+func (s *server) managementUpdateDNS(ctx context.Context, actor auth.AccessToken, operation, settings string, revision uint64,
+	change func(*config.State) error) (uint64, *managementError) {
+	rev, err := s.managementUpdate(ctx, actor, operation, revision, change)
 	var invalid *runtime.CompileError
 	var recordErr *localdns.RecordError
 	switch {
 	case err == nil:
-		result.Revision = rev
-		return result, nil
+		return rev, nil
 	case errors.Is(err, store.ErrStale):
-		return dnsRecordsData{}, &managementError{http.StatusConflict, fmt.Sprintf("Revision %d is active. Reload the DNS records before retrying.", rev)}
+		return 0, &managementError{http.StatusConflict, fmt.Sprintf("Revision %d is active. Reload the %s before retrying.", rev, settings)}
 	case errors.As(err, &recordErr):
-		return dnsRecordsData{}, &managementError{http.StatusUnprocessableEntity, recordErr.Error()}
+		return 0, &managementError{http.StatusUnprocessableEntity, recordErr.Error()}
 	case errors.As(err, &invalid):
 		slog.Warn("management DNS validation failed", "revision", rev, "error", err)
-		return dnsRecordsData{}, &managementError{http.StatusUnprocessableEntity, "The DNS records could not be compiled. Check the server log."}
+		return 0, &managementError{http.StatusUnprocessableEntity, fmt.Sprintf("The %s could not be compiled. Check the server log.", settings)}
 	default:
 		slog.Warn("management DNS update failed", "revision", rev, "error", err)
-		return dnsRecordsData{}, unavailable("The DNS update could not be saved. Try again.")
+		return 0, unavailable("The DNS update could not be saved. Try again.")
 	}
 }
 
