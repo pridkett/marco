@@ -27,5 +27,6 @@ USER 65532:65532
 # DNS (53/udp, 53/tcp inside the container) and the HTTPS admin console. The
 # ports are whatever marco.json binds; these are the conventional ones.
 EXPOSE 53/udp 53/tcp 8443/tcp
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD ["/marco", "healthcheck", "--config", "/etc/marco/marco.json"]
 ENTRYPOINT ["/marco"]
 CMD ["run", "--config", "/etc/marco/marco.json"]

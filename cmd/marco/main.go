@@ -32,7 +32,7 @@ func main() {
 
 func usage(out io.Writer) {
 	fmt.Fprintln(out, "Usage: marco <command> [options]")
-	fmt.Fprintln(out, "Commands: run, validate, export, migrate, backup, restore, password, upstream-test, version")
+	fmt.Fprintln(out, "Commands: run, healthcheck, validate, export, migrate, backup, restore, password, upstream-test, version")
 	fmt.Fprintln(out, "Run 'marco <command> --help' for command options.")
 }
 
@@ -52,7 +52,7 @@ func command(ctx context.Context, args []string, out io.Writer) error {
 		return passwordCommand(args[1:], out)
 	case "migrate":
 		return migrateCommand(ctx, args[1:], out)
-	case "run", "validate", "export", "backup", "restore", "upstream-test":
+	case "run", "healthcheck", "validate", "export", "backup", "restore", "upstream-test":
 	default:
 		usage(out)
 		return fmt.Errorf("unknown command %q", args[0])
@@ -78,6 +78,8 @@ func command(ctx context.Context, args []string, out io.Writer) error {
 	switch action {
 	case "run":
 		return serve(ctx, d)
+	case "healthcheck":
+		return healthcheck(ctx, d.Admin)
 	case "backup", "restore":
 		return backupCommand(ctx, d, action, output, backup)
 	}
